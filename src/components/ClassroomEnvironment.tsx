@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
   buildWhiteboardSlides,
@@ -6,6 +7,8 @@ import {
   type WhiteboardContent,
   type WhiteboardSlide,
 } from '../utils/whiteboardMarkdown';
+
+export type WhiteboardMode = 'md' | 'video' | 'draw';
 
 const DEFAULT_WHITEBOARD_CONTENT: WhiteboardContent = {
   title: 'Welcome to Class!',
@@ -151,6 +154,54 @@ function drawWhiteboardSlide(
   ctx.fillText(footerText, width - padX - footerWidth, height - 32);
 }
 
+function drawWhiteboardBackground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): void {
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.2)';
+  for (let x = 48; x < width; x += 48) {
+    for (let y = 48; y < height; y += 48) {
+      ctx.fillRect(x, y, 3, 3);
+    }
+  }
+}
+
+function drawVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  video: HTMLVideoElement | null | undefined
+): void {
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, width, height);
+
+  if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 48px "Segoe UI", system-ui, sans-serif';
+    const msg = video ? 'Loading video...' : 'Video Mode';
+    ctx.fillText(msg, (width - ctx.measureText(msg).width) / 2, height / 2 - 20);
+
+    if (!video) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '32px "Segoe UI", system-ui, sans-serif';
+      const sub = 'Click "Load .mp4" below to play a recorded video on the whiteboard';
+      ctx.fillText(sub, (width - ctx.measureText(sub).width) / 2, height / 2 + 40);
+    }
+    return;
+  }
+
+  const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+  const drawW = video.videoWidth * scale;
+  const drawH = video.videoHeight * scale;
+  const drawX = (width - drawW) / 2;
+  const drawY = (height - drawH) / 2;
+  ctx.drawImage(video, drawX, drawY, drawW, drawH);
+}
+
 export interface ClassroomEnvironmentProps {
   /** Path to the markdown file in the public folder. Defaults to '/whiteboard.md'. */
   whiteboardUrl?: string;
@@ -158,6 +209,18 @@ export interface ClassroomEnvironmentProps {
   slideIndex?: number;
   /** Called whenever the parsed number of 15-line slides changes. */
   onSlideCountChange?: (count: number) => void;
+  /** Active whiteboard mode: markdown slides, recorded video, or freeform drawing. */
+  mode?: WhiteboardMode;
+  /** Video element used when mode === 'video'. */
+  videoElement?: HTMLVideoElement | null;
+  /** Pen color used when mode === 'draw'. */
+  drawColor?: string;
+  /** Pen stroke width in canvas pixels when mode === 'draw'. */
+  drawSize?: number;
+  /** Increment to clear the freeform drawing canvas. */
+  clearDrawSignal?: number;
+  /** Notifies parent when user is actively dragging a stroke on the whiteboard. */
+  onDrawingActiveChange?: (active: boolean) => void;
 }
 
 /**
@@ -168,10 +231,18 @@ export function ClassroomEnvironment({
   whiteboardUrl = '/whiteboard.md',
   slideIndex = 0,
   onSlideCountChange,
+  mode = 'md',
+  videoElement = null,
+  drawColor = '#1e293b',
+  drawSize = 8,
+  clearDrawSignal = 0,
+  onDrawingActiveChange,
 }: ClassroomEnvironmentProps = {}) {
   const [content, setContent] = useState<WhiteboardContent>(DEFAULT_WHITEBOARD_CONTENT);
   const [imageLoadVersion, setImageLoadVersion] = useState(0);
   const loadedImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const isDrawingRef = useRef(false);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -226,6 +297,23 @@ export function ClassroomEnvironment({
     const context = c.getContext('2d');
     return { canvas: c, ctx: context };
   }, []);
+  const drawLayerRef = useRef<{
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D | null;
+  } | null>(null);
+  const getDrawLayer = useCallback(() => {
+    if (!drawLayerRef.current) {
+      const dc = document.createElement('canvas');
+      dc.width = 2048;
+      dc.height = 1024;
+      const dctx = dc.getContext('2d');
+      if (dctx) {
+        drawWhiteboardBackground(dctx, dc.width, dc.height);
+      }
+      drawLayerRef.current = { canvas: dc, ctx: dctx };
+    }
+    return drawLayerRef.current;
+  }, []);
   const textureRef = useRef<THREE.CanvasTexture | null>(null);
 
   const slides = useMemo(() => {
@@ -240,23 +328,128 @@ export function ClassroomEnvironment({
     onSlideCountChange?.(slides.length);
   }, [slides.length, onSlideCountChange]);
 
+  // Clear freeform drawing canvas when requested
+  useEffect(() => {
+    if (clearDrawSignal === 0) return;
+    const drawLayer = getDrawLayer();
+    if (!drawLayer.ctx) return;
+    drawWhiteboardBackground(drawLayer.ctx, drawLayer.canvas.width, drawLayer.canvas.height);
+    if (mode === 'draw' && ctx) {
+      ctx.drawImage(drawLayer.canvas, 0, 0);
+      if (textureRef.current) {
+        textureRef.current.needsUpdate = true;
+      }
+    }
+  }, [clearDrawSignal, getDrawLayer, mode, ctx]);
+
+  // Render active mode onto the display canvas
   useEffect(() => {
     if (!ctx) return;
-    const safeIndex = Math.max(0, Math.min(slideIndex, slides.length - 1));
-    drawWhiteboardSlide(
-      ctx,
-      canvas.width,
-      canvas.height,
-      content,
-      slides[safeIndex],
-      safeIndex,
-      slides.length,
-      loadedImagesRef.current
-    );
+
+    if (mode === 'md') {
+      const safeIndex = Math.max(0, Math.min(slideIndex, slides.length - 1));
+      drawWhiteboardSlide(
+        ctx,
+        canvas.width,
+        canvas.height,
+        content,
+        slides[safeIndex],
+        safeIndex,
+        slides.length,
+        loadedImagesRef.current
+      );
+    } else if (mode === 'draw') {
+      const drawLayer = getDrawLayer();
+      ctx.drawImage(drawLayer.canvas, 0, 0);
+    } else if (mode === 'video') {
+      drawVideoFrame(ctx, canvas.width, canvas.height, videoElement);
+    }
+
     if (textureRef.current) {
       textureRef.current.needsUpdate = true;
     }
-  }, [ctx, canvas, content, slides, slideIndex, imageLoadVersion]);
+  }, [ctx, canvas, getDrawLayer, content, slides, slideIndex, imageLoadVersion, mode, videoElement]);
+
+  // Stream video frames onto the whiteboard canvas while playing
+  useFrame(() => {
+    if (mode !== 'video' || !ctx || !videoElement) return;
+    if (videoElement.readyState >= 2 && !videoElement.paused && !videoElement.ended) {
+      drawVideoFrame(ctx, canvas.width, canvas.height, videoElement);
+      if (textureRef.current) {
+        textureRef.current.needsUpdate = true;
+      }
+    }
+  });
+
+  const getCanvasCoords = useCallback(
+    (e: ThreeEvent<PointerEvent>) => {
+      if (!e.uv) return null;
+      return {
+        x: e.uv.x * canvas.width,
+        y: (1 - e.uv.y) * canvas.height,
+      };
+    },
+    [canvas.width, canvas.height]
+  );
+
+  const handleBoardPointerDown = useCallback(
+    (e: ThreeEvent<PointerEvent>) => {
+      const drawLayer = getDrawLayer();
+      if (mode !== 'draw' || !drawLayer.ctx || !ctx) return;
+      const pt = getCanvasCoords(e);
+      if (!pt) return;
+
+      e.stopPropagation();
+      isDrawingRef.current = true;
+      lastPointRef.current = pt;
+      onDrawingActiveChange?.(true);
+
+      drawLayer.ctx.fillStyle = drawColor;
+      drawLayer.ctx.beginPath();
+      drawLayer.ctx.arc(pt.x, pt.y, drawSize / 2, 0, Math.PI * 2);
+      drawLayer.ctx.fill();
+
+      ctx.drawImage(drawLayer.canvas, 0, 0);
+      if (textureRef.current) {
+        textureRef.current.needsUpdate = true;
+      }
+    },
+    [mode, getDrawLayer, ctx, drawColor, drawSize, getCanvasCoords, onDrawingActiveChange]
+  );
+
+  const handleBoardPointerMove = useCallback(
+    (e: ThreeEvent<PointerEvent>) => {
+      const drawLayer = getDrawLayer();
+      if (mode !== 'draw' || !isDrawingRef.current || !drawLayer.ctx || !ctx) return;
+      const pt = getCanvasCoords(e);
+      if (!pt) return;
+
+      e.stopPropagation();
+      const prev = lastPointRef.current ?? pt;
+      drawLayer.ctx.strokeStyle = drawColor;
+      drawLayer.ctx.lineWidth = drawSize;
+      drawLayer.ctx.lineCap = 'round';
+      drawLayer.ctx.lineJoin = 'round';
+      drawLayer.ctx.beginPath();
+      drawLayer.ctx.moveTo(prev.x, prev.y);
+      drawLayer.ctx.lineTo(pt.x, pt.y);
+      drawLayer.ctx.stroke();
+
+      lastPointRef.current = pt;
+      ctx.drawImage(drawLayer.canvas, 0, 0);
+      if (textureRef.current) {
+        textureRef.current.needsUpdate = true;
+      }
+    },
+    [mode, getDrawLayer, ctx, drawColor, drawSize, getCanvasCoords]
+  );
+
+  const stopDrawing = useCallback(() => {
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    lastPointRef.current = null;
+    onDrawingActiveChange?.(false);
+  }, [onDrawingActiveChange]);
 
   return (
     <group>
@@ -317,7 +510,14 @@ export function ClassroomEnvironment({
       {/* === BIG WHITEBOARD === */}
       <group position={[0, 1.68, -2.15]}>
         {/* Whiteboard writing surface */}
-        <mesh castShadow receiveShadow>
+        <mesh
+          castShadow
+          receiveShadow
+          onPointerDown={handleBoardPointerDown}
+          onPointerMove={handleBoardPointerMove}
+          onPointerUp={stopDrawing}
+          onPointerLeave={stopDrawing}
+        >
           <boxGeometry args={[3.6, 1.55, 0.03]} />
           <meshStandardMaterial roughness={0.22} metalness={0.04}>
             <canvasTexture

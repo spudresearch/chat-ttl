@@ -1,4 +1,12 @@
-import { type Dispatch, type FormEvent, type SetStateAction, useEffect, useRef, useState } from 'react';
+import {
+  type Dispatch,
+  type FormEvent,
+  type KeyboardEvent,
+  type SetStateAction,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ChatMessage } from '../services/chatApi';
 import type { TtsDevice, TtsStatus, VoiceMixEntry } from '../hooks/useSpeech';
 import { KOKORO_LANGUAGE_GROUPS, KOKORO_VOICES } from '../constants/kokoroVoices';
@@ -43,18 +51,44 @@ export function ChatWidget({
   onToggleEchoMode,
 }: ChatWidgetProps) {
   const [input, setInput] = useState('');
+  const [isCollapsed, setIsCollapsed] = useState(false);
   const listEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isLoading]);
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (!input) {
+      el.style.height = '';
+      return;
+    }
+    const targetHeight = Math.min(el.scrollHeight, 240);
+    if (targetHeight > el.clientHeight) {
+      el.style.height = `${targetHeight}px`;
+    }
+  }, [input]);
+
+  const submitCurrentInput = () => {
     const trimmed = input.trim();
     if (!trimmed || isLoading) return;
     onSendMessage(trimmed);
     setInput('');
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    submitCurrentInput();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitCurrentInput();
+    }
   };
 
   const deviceLabel = ttsDevice === 'webgpu' ? 'WebGPU' : ttsDevice === 'wasm' ? 'WASM' : '';
@@ -72,6 +106,22 @@ export function ChatWidget({
             ? `Voice error: ${ttsError ?? 'Unavailable'}`
             : `Ready${suffix}`;
 
+  if (isCollapsed) {
+    return (
+      <aside className="chat-widget collapsed" aria-label="Assistant chat (collapsed)">
+        <button
+          type="button"
+          className="chat-expand-btn"
+          onClick={() => setIsCollapsed(false)}
+          title="Expand chat panel"
+          aria-label="Expand chat panel"
+        >
+          « Chat
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="chat-widget" aria-label="Assistant chat">
       <header className="chat-header">
@@ -82,6 +132,15 @@ export function ChatWidget({
           </span>
         </div>
         <div className="chat-header-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setIsCollapsed(true)}
+            title="Collapse chat panel"
+            aria-label="Collapse chat panel"
+          >
+            »
+          </button>
           {isSpeaking && (
             <button
               type="button"
@@ -267,14 +326,16 @@ export function ChatWidget({
       </div>
 
       <form className="chat-form" onSubmit={handleSubmit}>
-        <input
-          type="text"
+        <textarea
+          ref={textareaRef}
+          rows={3}
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
           placeholder={
             isEchoMode
-              ? 'Type text to echo via Kokoro TTS...'
-              : 'Ask something (e.g. Hi, how is the weather?)'
+              ? 'Type text to echo (Shift+Enter for new line)...'
+              : 'Ask something (Shift+Enter for new line)...'
           }
           disabled={isLoading}
         />

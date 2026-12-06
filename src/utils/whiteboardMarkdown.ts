@@ -110,7 +110,7 @@ function extractInlineTextAndImages(
         break;
       }
       case 'br': {
-        out += ' ';
+        out += '\n';
         break;
       }
       case 'escape': {
@@ -138,7 +138,12 @@ function processBlockTokens(
 ): void {
   for (const token of tokens) {
     switch (token.type) {
-      case 'space':
+      case 'space': {
+        if (blocks.length > 0 && blocks[blocks.length - 1].text !== '') {
+          blocks.push({ text: '', kind: 'body', indent });
+        }
+        break;
+      }
       case 'hr':
         break;
 
@@ -270,7 +275,7 @@ function processBlockTokens(
 
 export function parseLessonMarkdown(md: string): WhiteboardContent {
   const fm = parseFrontmatter(md);
-  const tokens = marked.lexer(fm.body);
+  const tokens = marked.lexer(fm.body, { breaks: true });
 
   let title = fm.title ?? 'Lesson';
   const noteTitle = fm.noteTitle ?? 'Notes';
@@ -372,15 +377,20 @@ export function buildWhiteboardSlides(
             ? 'italic 30px "Segoe UI", system-ui, sans-serif'
             : '30px "Segoe UI", system-ui, sans-serif';
 
-      const wrapped = wrapLineToWidth(ctx, block.text, availableWidth);
-      wrapped.forEach((line, i) => {
-        allLines.push({
-          text: line,
-          kind: block.kind,
-          indent: block.indent,
-          imageIndex: i === 0 ? block.imageIndex : undefined,
-        });
-      });
+      const segments = block.text.split(/\r?\n/);
+      let isFirstLine = true;
+      for (const segment of segments) {
+        const wrapped = wrapLineToWidth(ctx, segment, availableWidth);
+        for (const line of wrapped) {
+          allLines.push({
+            text: line,
+            kind: block.kind,
+            indent: block.indent,
+            imageIndex: isFirstLine ? block.imageIndex : undefined,
+          });
+          isFirstLine = false;
+        }
+      }
     }
   }
 

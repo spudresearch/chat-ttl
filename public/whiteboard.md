@@ -16,18 +16,6 @@ A **right triangle** has one square corner (like the corner of a book or a piece
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 ## 2. Build Three Squares! 🟦🟩🟨
 Imagine sticking a square onto each side of the triangle:
 * A small square on **Side $a$**

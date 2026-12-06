@@ -1,9 +1,9 @@
-import { useEffect, useRef, type ComponentRef } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { VrmAvatar, type VrmAvatarProps } from './VrmAvatar';
-import { ClassroomEnvironment } from './ClassroomEnvironment';
+import { ClassroomEnvironment, type WhiteboardMode } from './ClassroomEnvironment';
 
 export type CameraMode = 'classroom' | 'board';
 
@@ -11,6 +11,11 @@ interface SceneCanvasProps extends VrmAvatarProps {
   slideIndex?: number;
   onSlideCountChange?: (count: number) => void;
   cameraMode?: CameraMode;
+  whiteboardMode?: WhiteboardMode;
+  videoElement?: HTMLVideoElement | null;
+  drawColor?: string;
+  drawSize?: number;
+  clearDrawSignal?: number;
 }
 
 const CAMERA_PRESETS: Record<
@@ -27,7 +32,13 @@ const CAMERA_PRESETS: Record<
   },
 };
 
-function CameraRig({ cameraMode }: { cameraMode: CameraMode }) {
+function CameraRig({
+  cameraMode,
+  controlsEnabled,
+}: {
+  cameraMode: CameraMode;
+  controlsEnabled: boolean;
+}) {
   const { camera } = useThree();
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const animatingRef = useRef(false);
@@ -62,6 +73,7 @@ function CameraRig({ cameraMode }: { cameraMode: CameraMode }) {
   return (
     <OrbitControls
       ref={controlsRef}
+      enabled={controlsEnabled}
       target={CAMERA_PRESETS.classroom.target}
       enablePan={false}
       minDistance={1.1}
@@ -81,8 +93,15 @@ export function SceneCanvas({
   slideIndex = 0,
   onSlideCountChange,
   cameraMode = 'classroom',
+  whiteboardMode = 'md',
+  videoElement = null,
+  drawColor = '#1e293b',
+  drawSize = 8,
+  clearDrawSignal = 0,
   ...avatarProps
 }: SceneCanvasProps) {
+  const [isDrawingOnBoard, setIsDrawingOnBoard] = useState(false);
+
   return (
     <Canvas
       shadows
@@ -103,12 +122,18 @@ export function SceneCanvas({
       <ClassroomEnvironment
         slideIndex={slideIndex}
         onSlideCountChange={onSlideCountChange}
+        mode={whiteboardMode}
+        videoElement={videoElement}
+        drawColor={drawColor}
+        drawSize={drawSize}
+        clearDrawSignal={clearDrawSignal}
+        onDrawingActiveChange={setIsDrawingOnBoard}
       />
       <group position={[1.55, 0, -1.15]} rotation={[0, -0.8, 0]}>
         <VrmAvatar {...avatarProps} />
       </group>
 
-      <CameraRig cameraMode={cameraMode} />
+      <CameraRig cameraMode={cameraMode} controlsEnabled={!isDrawingOnBoard} />
     </Canvas>
   );
 }

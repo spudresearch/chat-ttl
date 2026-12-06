@@ -1,5 +1,6 @@
 import { type ChangeEvent, type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { SceneCanvas, type CameraMode } from './components/SceneCanvas';
+import { type WhiteboardMode } from './components/ClassroomEnvironment';
 import { ChatWidget } from './components/ChatWidget';
 import { type AvatarMood } from './components/VrmAvatar';
 import { useSpeech } from './hooks/useSpeech';
@@ -25,6 +26,8 @@ export function App() {
 
   const objectUrlRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoUrlRef = useRef<string | null>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [isLoading, setIsLoading] = useState(false);
@@ -34,6 +37,14 @@ export function App() {
   const [slideIndex, setSlideIndex] = useState(0);
   const [slideCount, setSlideCount] = useState(1);
   const [cameraMode, setCameraMode] = useState<CameraMode>('classroom');
+  const [whiteboardMode, setWhiteboardMode] = useState<WhiteboardMode>('md');
+  const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
+  const videoElementRef = useRef<HTMLVideoElement | null>(null);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [drawColor, setDrawColor] = useState('#1e293b');
+  const [drawSize, setDrawSize] = useState(8);
+  const [clearDrawSignal, setClearDrawSignal] = useState(0);
 
   const {
     isSpeaking,
@@ -56,10 +67,21 @@ export function App() {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
+      if (videoUrlRef.current) {
+        URL.revokeObjectURL(videoUrlRef.current);
+      }
       if (moodTimerRef.current !== null) {
         window.clearTimeout(moodTimerRef.current);
       }
     };
+  }, []);
+
+  const handleModeChange = useCallback((nextMode: WhiteboardMode) => {
+    if (nextMode !== 'video' && videoElementRef.current && !videoElementRef.current.paused) {
+      videoElementRef.current.pause();
+      setIsVideoPlaying(false);
+    }
+    setWhiteboardMode(nextMode);
   }, []);
 
   const loadVrmFile = useCallback((file: File) => {
@@ -75,6 +97,38 @@ export function App() {
     setVrmUrl(nextUrl);
   }, []);
 
+  const loadVideoFile = useCallback(
+    (file: File) => {
+      if (!file.type.startsWith('video/') && !file.name.toLowerCase().endsWith('.mp4')) {
+        return;
+      }
+      if (videoElementRef.current) {
+        videoElementRef.current.pause();
+      }
+      if (videoUrlRef.current) {
+        URL.revokeObjectURL(videoUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(file);
+      videoUrlRef.current = nextUrl;
+
+      const vid = document.createElement('video');
+      vid.src = nextUrl;
+      vid.playsInline = true;
+      vid.muted = isVideoMuted;
+      vid.onended = () => setIsVideoPlaying(false);
+      vid.onloadeddata = () => {
+        videoElementRef.current = vid;
+        setVideoElement(vid);
+        vid
+          .play()
+          .then(() => setIsVideoPlaying(true))
+          .catch(() => setIsVideoPlaying(false));
+      };
+      setWhiteboardMode('video');
+    },
+    [isVideoMuted]
+  );
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -82,12 +136,22 @@ export function App() {
     }
   };
 
+  const handleVideoFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      loadVideoFile(file);
+    }
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) {
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.vrm')) {
       loadVrmFile(file);
+    } else if (file.type.startsWith('video/') || file.name.toLowerCase().endsWith('.mp4')) {
+      loadVideoFile(file);
     }
   };
 
@@ -217,30 +281,172 @@ export function App() {
           slideIndex={slideIndex}
           onSlideCountChange={handleSlideCountChange}
           cameraMode={cameraMode}
+          whiteboardMode={whiteboardMode}
+          videoElement={videoElement}
+          drawColor={drawColor}
+          drawSize={drawSize}
+          clearDrawSignal={clearDrawSignal}
+        />
+
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/mp4,video/*"
+          onChange={handleVideoFileChange}
+          hidden
         />
 
         <div className="board-controls" aria-label="Whiteboard controls">
-          <button
-            type="button"
-            className="board-ctrl-btn"
-            disabled={slideIndex <= 0}
-            onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
-            title="Previous 15-line slide"
-          >
-            ← Prev
-          </button>
-          <span className="board-slide-indicator">
-            Slide {slideIndex + 1} / {slideCount}
-          </span>
-          <button
-            type="button"
-            className="board-ctrl-btn"
-            disabled={slideIndex >= slideCount - 1}
-            onClick={() => setSlideIndex((i) => Math.min(slideCount - 1, i + 1))}
-            title="Next 15-line slide"
-          >
-            Next →
-          </button>
+          <div className="board-mode-group" role="group" aria-label="Whiteboard mode">
+            <button
+              type="button"
+              className={`board-ctrl-btn ${whiteboardMode === 'md' ? 'active' : ''}`}
+              onClick={() => handleModeChange('md')}
+              title="Markdown lesson slides"
+            >
+              Slides
+            </button>
+            <button
+              type="button"
+              className={`board-ctrl-btn ${whiteboardMode === 'video' ? 'active' : ''}`}
+              onClick={() => handleModeChange('video')}
+              title="Play recorded MP4 video on whiteboard"
+            >
+              Video
+            </button>
+            <button
+              type="button"
+              className={`board-ctrl-btn ${whiteboardMode === 'draw' ? 'active' : ''}`}
+              onClick={() => handleModeChange('draw')}
+              title="Draw freeform on the whiteboard with mouse"
+            >
+              Draw
+            </button>
+          </div>
+
+          <span className="board-ctrl-divider" aria-hidden="true" />
+
+          {whiteboardMode === 'md' && (
+            <>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                disabled={slideIndex <= 0}
+                onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}
+                title="Previous 15-line slide"
+              >
+                ← Prev
+              </button>
+              <span className="board-slide-indicator">
+                {slideIndex + 1} / {slideCount}
+              </span>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                disabled={slideIndex >= slideCount - 1}
+                onClick={() => setSlideIndex((i) => Math.min(slideCount - 1, i + 1))}
+                title="Next 15-line slide"
+              >
+                Next →
+              </button>
+            </>
+          )}
+
+          {whiteboardMode === 'video' && (
+            <>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                onClick={() => videoInputRef.current?.click()}
+                title="Choose an .mp4 video file"
+              >
+                Load .mp4
+              </button>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                disabled={!videoElement}
+                onClick={() => {
+                  const vid = videoElementRef.current;
+                  if (!vid) return;
+                  if (vid.paused) {
+                    vid
+                      .play()
+                      .then(() => setIsVideoPlaying(true))
+                      .catch(() => {});
+                  } else {
+                    vid.pause();
+                    setIsVideoPlaying(false);
+                  }
+                }}
+              >
+                {isVideoPlaying ? 'Pause' : 'Play'}
+              </button>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                disabled={!videoElement}
+                onClick={() => {
+                  const nextMuted = !isVideoMuted;
+                  setIsVideoMuted(nextMuted);
+                  if (videoElementRef.current) {
+                    videoElementRef.current.muted = nextMuted;
+                  }
+                }}
+              >
+                {isVideoMuted ? 'Unmute' : 'Mute'}
+              </button>
+            </>
+          )}
+
+          {whiteboardMode === 'draw' && (
+            <>
+              {[
+                { color: '#1e293b', label: 'Black' },
+                { color: '#2563eb', label: 'Blue' },
+                { color: '#dc2626', label: 'Red' },
+                { color: '#16a34a', label: 'Green' },
+                { color: '#f8fafc', label: 'Eraser' },
+              ].map((swatch) => (
+                <button
+                  key={swatch.label}
+                  type="button"
+                  className={`draw-swatch-btn ${drawColor === swatch.color ? 'active' : ''}`}
+                  style={{ backgroundColor: swatch.color }}
+                  title={swatch.label}
+                  aria-label={swatch.label}
+                  onClick={() => {
+                    setDrawColor(swatch.color);
+                    if (swatch.label === 'Eraser') {
+                      setDrawSize(28);
+                    } else if (drawSize > 20) {
+                      setDrawSize(8);
+                    }
+                  }}
+                />
+              ))}
+              <select
+                aria-label="Brush size"
+                className="board-size-select"
+                value={drawSize}
+                onChange={(e) => setDrawSize(Number(e.target.value))}
+              >
+                <option value={4}>Thin</option>
+                <option value={8}>Med</option>
+                <option value={16}>Thick</option>
+                <option value={28}>Wide</option>
+              </select>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                onClick={() => setClearDrawSignal((n) => n + 1)}
+                title="Clear drawing"
+              >
+                Clear
+              </button>
+            </>
+          )}
+
           <span className="board-ctrl-divider" aria-hidden="true" />
           <button
             type="button"
@@ -255,7 +461,7 @@ export function App() {
         </div>
 
         {isDragging && (
-          <div className="drop-overlay">Drop your .vrm character file to load it</div>
+          <div className="drop-overlay">Drop a .vrm avatar or .mp4 video file to load it</div>
         )}
       </div>
 
