@@ -5,6 +5,7 @@ import { ChatWidget } from './components/ChatWidget';
 import { type AvatarMood } from './components/VrmAvatar';
 import { useSpeech } from './hooks/useSpeech';
 import { askAssistant, type ChatMessage } from './services/chatApi';
+import { loadPdfFromFile, type PDFDocumentProxy } from './utils/pdfLoader';
 import './App.css';
 
 const DEFAULT_VRM_URL = '/character.vrm';
@@ -28,6 +29,8 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoUrlRef = useRef<string | null>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const pdfDocumentRef = useRef<PDFDocumentProxy | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [isLoading, setIsLoading] = useState(false);
@@ -45,6 +48,10 @@ export function App() {
   const [drawColor, setDrawColor] = useState('#1e293b');
   const [drawSize, setDrawSize] = useState(8);
   const [clearDrawSignal, setClearDrawSignal] = useState(0);
+  const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
+  const [pdfZoom, setPdfZoom] = useState(1);
 
   const {
     isSpeaking,
@@ -69,6 +76,9 @@ export function App() {
       }
       if (videoUrlRef.current) {
         URL.revokeObjectURL(videoUrlRef.current);
+      }
+      if (pdfDocumentRef.current) {
+        void pdfDocumentRef.current.cleanup();
       }
       if (moodTimerRef.current !== null) {
         window.clearTimeout(moodTimerRef.current);
@@ -129,6 +139,26 @@ export function App() {
     [isVideoMuted]
   );
 
+  const loadPdfFile = useCallback(async (file: File) => {
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      return;
+    }
+    try {
+      const nextDoc = await loadPdfFromFile(file);
+      if (pdfDocumentRef.current) {
+        void pdfDocumentRef.current.cleanup();
+      }
+      pdfDocumentRef.current = nextDoc;
+      setPdfDocument(nextDoc);
+      setPdfPage(1);
+      setPdfPageCount(nextDoc.numPages);
+      setPdfZoom(1);
+      setWhiteboardMode('pdf');
+    } catch (err) {
+      console.warn('Could not load PDF file:', err);
+    }
+  }, []);
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -143,6 +173,14 @@ export function App() {
     }
   };
 
+  const handlePdfFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void loadPdfFile(file);
+    }
+    e.target.value = '';
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -152,6 +190,8 @@ export function App() {
       loadVrmFile(file);
     } else if (file.type.startsWith('video/') || file.name.toLowerCase().endsWith('.mp4')) {
       loadVideoFile(file);
+    } else if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      void loadPdfFile(file);
     }
   };
 
@@ -283,6 +323,9 @@ export function App() {
           cameraMode={cameraMode}
           whiteboardMode={whiteboardMode}
           videoElement={videoElement}
+          pdfDocument={pdfDocument}
+          pdfPage={pdfPage}
+          pdfZoom={pdfZoom}
           drawColor={drawColor}
           drawSize={drawSize}
           clearDrawSignal={clearDrawSignal}
@@ -295,6 +338,13 @@ export function App() {
           onChange={handleVideoFileChange}
           hidden
         />
+        <input
+          ref={pdfInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          onChange={handlePdfFileChange}
+          hidden
+        />
 
         <div className="board-controls" aria-label="Whiteboard controls">
           <div className="board-mode-group" role="group" aria-label="Whiteboard mode">
@@ -305,6 +355,14 @@ export function App() {
               title="Markdown lesson slides"
             >
               Slides
+            </button>
+            <button
+              type="button"
+              className={`board-ctrl-btn ${whiteboardMode === 'pdf' ? 'active' : ''}`}
+              onClick={() => handleModeChange('pdf')}
+              title="Display a PDF file on the whiteboard"
+            >
+              PDF
             </button>
             <button
               type="button"
@@ -349,6 +407,77 @@ export function App() {
               >
                 Next →
               </button>
+            </>
+          )}
+
+          {whiteboardMode === 'pdf' && (
+            <>
+              <button
+                type="button"
+                className="board-ctrl-btn"
+                onClick={() => pdfInputRef.current?.click()}
+                title="Choose a .pdf file"
+              >
+                Load .pdf
+              </button>
+              {pdfDocument && (
+                <>
+                  <button
+                    type="button"
+                    className="board-ctrl-btn"
+                    disabled={pdfPage <= 1}
+                    onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+                    title="Previous PDF page"
+                  >
+                    ← Prev
+                  </button>
+                  <span className="board-slide-indicator">
+                    {pdfPage} / {pdfPageCount}
+                  </span>
+                  <button
+                    type="button"
+                    className="board-ctrl-btn"
+                    disabled={pdfPage >= pdfPageCount}
+                    onClick={() => setPdfPage((p) => Math.min(pdfPageCount, p + 1))}
+                    title="Next PDF page"
+                  >
+                    Next →
+                  </button>
+                  <span className="board-ctrl-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="board-ctrl-btn"
+                    disabled={pdfZoom <= 0.5}
+                    onClick={() =>
+                      setPdfZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))
+                    }
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="board-ctrl-btn"
+                    onClick={() => setPdfZoom(1)}
+                    title="Reset zoom to 100%"
+                  >
+                    {Math.round(pdfZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    className="board-ctrl-btn"
+                    disabled={pdfZoom >= 3}
+                    onClick={() =>
+                      setPdfZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))
+                    }
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                  >
+                    +
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -461,7 +590,9 @@ export function App() {
         </div>
 
         {isDragging && (
-          <div className="drop-overlay">Drop a .vrm avatar or .mp4 video file to load it</div>
+          <div className="drop-overlay">
+            Drop a .vrm avatar, .mp4 video, or .pdf file to load it
+          </div>
         )}
       </div>
 

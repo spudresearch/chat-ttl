@@ -7,8 +7,9 @@ import {
   type WhiteboardContent,
   type WhiteboardSlide,
 } from '../utils/whiteboardMarkdown';
+import { type PDFDocumentProxy } from '../utils/pdfLoader';
 
-export type WhiteboardMode = 'md' | 'video' | 'draw';
+export type WhiteboardMode = 'md' | 'video' | 'draw' | 'pdf';
 
 const DEFAULT_WHITEBOARD_CONTENT: WhiteboardContent = {
   title: 'Welcome to Class!',
@@ -202,6 +203,57 @@ function drawVideoFrame(
   ctx.drawImage(video, drawX, drawY, drawW, drawH);
 }
 
+function drawPdfCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  pdfPageCanvas: HTMLCanvasElement | null,
+  hasPdf: boolean,
+  isRendering: boolean,
+  panOffset: { x: number; y: number }
+): void {
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(0, 0, width, height);
+
+  if (!hasPdf) {
+    ctx.fillStyle = '#1e293b';
+    ctx.font = 'bold 48px "Segoe UI", system-ui, sans-serif';
+    const msg = 'PDF Mode';
+    ctx.fillText(msg, (width - ctx.measureText(msg).width) / 2, height / 2 - 20);
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '32px "Segoe UI", system-ui, sans-serif';
+    const sub = 'Click "Load .pdf" below (or drop a .pdf file) to display it on the whiteboard';
+    ctx.fillText(sub, (width - ctx.measureText(sub).width) / 2, height / 2 + 40);
+    return;
+  }
+
+  if (!pdfPageCanvas || pdfPageCanvas.width === 0 || pdfPageCanvas.height === 0) {
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 42px "Segoe UI", system-ui, sans-serif';
+    const msg = isRendering ? 'Rendering PDF page...' : 'Loading PDF...';
+    ctx.fillText(msg, (width - ctx.measureText(msg).width) / 2, height / 2);
+    return;
+  }
+
+  const maxPanX = Math.max(0, (pdfPageCanvas.width - width) / 2);
+  const maxPanY = Math.max(0, (pdfPageCanvas.height - height) / 2);
+  const clampedX = Math.max(-maxPanX, Math.min(maxPanX, panOffset.x));
+  const clampedY = Math.max(-maxPanY, Math.min(maxPanY, panOffset.y));
+  panOffset.x = clampedX;
+  panOffset.y = clampedY;
+
+  const drawX = (width - pdfPageCanvas.width) / 2 + clampedX;
+  const drawY = (height - pdfPageCanvas.height) / 2 + clampedY;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.2)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 6;
+  ctx.drawImage(pdfPageCanvas, drawX, drawY);
+  ctx.restore();
+}
+
 export interface ClassroomEnvironmentProps {
   /** Path to the markdown file in the public folder. Defaults to '/whiteboard.md'. */
   whiteboardUrl?: string;
@@ -209,17 +261,23 @@ export interface ClassroomEnvironmentProps {
   slideIndex?: number;
   /** Called whenever the parsed number of 15-line slides changes. */
   onSlideCountChange?: (count: number) => void;
-  /** Active whiteboard mode: markdown slides, recorded video, or freeform drawing. */
+  /** Active whiteboard mode: markdown slides, recorded video, freeform drawing, or PDF. */
   mode?: WhiteboardMode;
   /** Video element used when mode === 'video'. */
   videoElement?: HTMLVideoElement | null;
+  /** Loaded PDF document used when mode === 'pdf'. */
+  pdfDocument?: PDFDocumentProxy | null;
+  /** 1-based page number to display when mode === 'pdf'. */
+  pdfPage?: number;
+  /** Zoom multiplier (1 = fit to whiteboard) when mode === 'pdf'. */
+  pdfZoom?: number;
   /** Pen color used when mode === 'draw'. */
   drawColor?: string;
   /** Pen stroke width in canvas pixels when mode === 'draw'. */
   drawSize?: number;
   /** Increment to clear the freeform drawing canvas. */
   clearDrawSignal?: number;
-  /** Notifies parent when user is actively dragging a stroke on the whiteboard. */
+  /** Notifies parent when user is actively dragging on the whiteboard (drawing or panning). */
   onDrawingActiveChange?: (active: boolean) => void;
 }
 
@@ -233,6 +291,9 @@ export function ClassroomEnvironment({
   onSlideCountChange,
   mode = 'md',
   videoElement = null,
+  pdfDocument = null,
+  pdfPage = 1,
+  pdfZoom = 1,
   drawColor = '#1e293b',
   drawSize = 8,
   clearDrawSignal = 0,
@@ -240,9 +301,14 @@ export function ClassroomEnvironment({
 }: ClassroomEnvironmentProps = {}) {
   const [content, setContent] = useState<WhiteboardContent>(DEFAULT_WHITEBOARD_CONTENT);
   const [imageLoadVersion, setImageLoadVersion] = useState(0);
+  const [pdfRenderVersion, setPdfRenderVersion] = useState(0);
   const loadedImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const isDrawingRef = useRef(false);
+  const isPanningPdfRef = useRef(false);
+  const isPdfRenderingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pdfPageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfPanOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   useEffect(() => {
     let cancelled = false;
@@ -342,6 +408,83 @@ export function ClassroomEnvironment({
     }
   }, [clearDrawSignal, getDrawLayer, mode, ctx]);
 
+  // Reset PDF pan offset when document, page, or zoom-to-fit changes
+  useEffect(() => {
+    pdfPanOffsetRef.current = { x: 0, y: 0 };
+  }, [pdfDocument, pdfPage]);
+
+  useEffect(() => {
+    if (pdfZoom <= 1) {
+      pdfPanOffsetRef.current = { x: 0, y: 0 };
+    }
+  }, [pdfZoom]);
+
+  // Render active PDF page onto an offscreen canvas at the requested zoom
+  useEffect(() => {
+    if (mode !== 'pdf' || !pdfDocument) {
+      if (!pdfDocument) {
+        pdfPageCanvasRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+    isPdfRenderingRef.current = true;
+
+    const safePage = Math.max(1, Math.min(pdfPage, pdfDocument.numPages));
+
+    pdfDocument
+      .getPage(safePage)
+      .then((page) => {
+        if (cancelled) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = Math.min(
+          (canvas.width - 48) / baseViewport.width,
+          (canvas.height - 48) / baseViewport.height
+        );
+        const targetScale = fitScale * pdfZoom;
+        const maxDim = 4096;
+        const maxScale = Math.min(maxDim / baseViewport.width, maxDim / baseViewport.height);
+        const renderScale = Math.max(0.25, Math.min(targetScale, maxScale));
+        const viewport = page.getViewport({ scale: renderScale });
+
+        const offscreen = pdfPageCanvasRef.current ?? document.createElement('canvas');
+        offscreen.width = Math.max(1, Math.floor(viewport.width));
+        offscreen.height = Math.max(1, Math.floor(viewport.height));
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx) return;
+
+        offCtx.fillStyle = '#ffffff';
+        offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+        renderTask = page.render({
+          canvasContext: offCtx,
+          canvas: offscreen,
+          viewport,
+        });
+
+        return renderTask.promise.then(() => {
+          if (!cancelled) {
+            pdfPageCanvasRef.current = offscreen;
+            isPdfRenderingRef.current = false;
+            setPdfRenderVersion((v) => v + 1);
+          }
+        });
+      })
+      .catch((err) => {
+        if (!cancelled && (err as { name?: string })?.name !== 'RenderingCancelledException') {
+          console.warn('Failed to render PDF page:', err);
+          isPdfRenderingRef.current = false;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [mode, pdfDocument, pdfPage, pdfZoom, canvas.width, canvas.height]);
+
   // Render active mode onto the display canvas
   useEffect(() => {
     if (!ctx) return;
@@ -363,12 +506,34 @@ export function ClassroomEnvironment({
       ctx.drawImage(drawLayer.canvas, 0, 0);
     } else if (mode === 'video') {
       drawVideoFrame(ctx, canvas.width, canvas.height, videoElement);
+    } else if (mode === 'pdf') {
+      drawPdfCanvas(
+        ctx,
+        canvas.width,
+        canvas.height,
+        pdfPageCanvasRef.current,
+        Boolean(pdfDocument),
+        isPdfRenderingRef.current,
+        pdfPanOffsetRef.current
+      );
     }
 
     if (textureRef.current) {
       textureRef.current.needsUpdate = true;
     }
-  }, [ctx, canvas, getDrawLayer, content, slides, slideIndex, imageLoadVersion, mode, videoElement]);
+  }, [
+    ctx,
+    canvas,
+    getDrawLayer,
+    content,
+    slides,
+    slideIndex,
+    imageLoadVersion,
+    mode,
+    videoElement,
+    pdfDocument,
+    pdfRenderVersion,
+  ]);
 
   // Stream video frames onto the whiteboard canvas while playing
   useFrame(() => {
@@ -394,8 +559,20 @@ export function ClassroomEnvironment({
 
   const handleBoardPointerDown = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
+      if (!ctx) return;
+
+      if (mode === 'pdf' && pdfDocument && pdfZoom > 1) {
+        const pt = getCanvasCoords(e);
+        if (!pt) return;
+        e.stopPropagation();
+        isPanningPdfRef.current = true;
+        lastPointRef.current = pt;
+        onDrawingActiveChange?.(true);
+        return;
+      }
+
       const drawLayer = getDrawLayer();
-      if (mode !== 'draw' || !drawLayer.ctx || !ctx) return;
+      if (mode !== 'draw' || !drawLayer.ctx) return;
       const pt = getCanvasCoords(e);
       if (!pt) return;
 
@@ -414,13 +591,38 @@ export function ClassroomEnvironment({
         textureRef.current.needsUpdate = true;
       }
     },
-    [mode, getDrawLayer, ctx, drawColor, drawSize, getCanvasCoords, onDrawingActiveChange]
+    [mode, pdfDocument, pdfZoom, getDrawLayer, ctx, drawColor, drawSize, getCanvasCoords, onDrawingActiveChange]
   );
 
   const handleBoardPointerMove = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
+      if (!ctx) return;
+
+      if (mode === 'pdf' && isPanningPdfRef.current) {
+        const pt = getCanvasCoords(e);
+        if (!pt) return;
+        e.stopPropagation();
+        const prev = lastPointRef.current ?? pt;
+        pdfPanOffsetRef.current.x += pt.x - prev.x;
+        pdfPanOffsetRef.current.y += pt.y - prev.y;
+        lastPointRef.current = pt;
+        drawPdfCanvas(
+          ctx,
+          canvas.width,
+          canvas.height,
+          pdfPageCanvasRef.current,
+          Boolean(pdfDocument),
+          isPdfRenderingRef.current,
+          pdfPanOffsetRef.current
+        );
+        if (textureRef.current) {
+          textureRef.current.needsUpdate = true;
+        }
+        return;
+      }
+
       const drawLayer = getDrawLayer();
-      if (mode !== 'draw' || !isDrawingRef.current || !drawLayer.ctx || !ctx) return;
+      if (mode !== 'draw' || !isDrawingRef.current || !drawLayer.ctx) return;
       const pt = getCanvasCoords(e);
       if (!pt) return;
 
@@ -441,12 +643,23 @@ export function ClassroomEnvironment({
         textureRef.current.needsUpdate = true;
       }
     },
-    [mode, getDrawLayer, ctx, drawColor, drawSize, getCanvasCoords]
+    [
+      mode,
+      canvas.width,
+      canvas.height,
+      pdfDocument,
+      getDrawLayer,
+      ctx,
+      drawColor,
+      drawSize,
+      getCanvasCoords,
+    ]
   );
 
   const stopDrawing = useCallback(() => {
-    if (!isDrawingRef.current) return;
+    if (!isDrawingRef.current && !isPanningPdfRef.current) return;
     isDrawingRef.current = false;
+    isPanningPdfRef.current = false;
     lastPointRef.current = null;
     onDrawingActiveChange?.(false);
   }, [onDrawingActiveChange]);

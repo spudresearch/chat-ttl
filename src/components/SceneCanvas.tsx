@@ -4,6 +4,7 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { VrmAvatar, type VrmAvatarProps } from './VrmAvatar';
 import { ClassroomEnvironment, type WhiteboardMode } from './ClassroomEnvironment';
+import { type PDFDocumentProxy } from '../utils/pdfLoader';
 
 export type CameraMode = 'classroom' | 'board';
 
@@ -13,6 +14,9 @@ interface SceneCanvasProps extends VrmAvatarProps {
   cameraMode?: CameraMode;
   whiteboardMode?: WhiteboardMode;
   videoElement?: HTMLVideoElement | null;
+  pdfDocument?: PDFDocumentProxy | null;
+  pdfPage?: number;
+  pdfZoom?: number;
   drawColor?: string;
   drawSize?: number;
   clearDrawSignal?: number;
@@ -95,6 +99,9 @@ export function SceneCanvas({
   cameraMode = 'classroom',
   whiteboardMode = 'md',
   videoElement = null,
+  pdfDocument = null,
+  pdfPage = 1,
+  pdfZoom = 1,
   drawColor = '#1e293b',
   drawSize = 8,
   clearDrawSignal = 0,
@@ -124,6 +131,9 @@ export function SceneCanvas({
         onSlideCountChange={onSlideCountChange}
         mode={whiteboardMode}
         videoElement={videoElement}
+        pdfDocument={pdfDocument}
+        pdfPage={pdfPage}
+        pdfZoom={pdfZoom}
         drawColor={drawColor}
         drawSize={drawSize}
         clearDrawSignal={clearDrawSignal}
