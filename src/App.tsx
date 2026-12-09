@@ -2,8 +2,11 @@ import { type ChangeEvent, type DragEvent, useCallback, useEffect, useRef, useSt
 import { SceneCanvas, type CameraMode } from './components/SceneCanvas';
 import { type WhiteboardMode } from './components/ClassroomEnvironment';
 import { ChatWidget } from './components/ChatWidget';
+import { DrawPanel } from './components/DrawPanel';
+import { CameraPipWindow } from './components/CameraPipWindow';
 import { type AvatarMood } from './components/VrmAvatar';
 import { useSpeech } from './hooks/useSpeech';
+import { useScreenRecorder } from './hooks/useScreenRecorder';
 import { askAssistant, type ChatMessage } from './services/chatApi';
 import { loadPdfFromFile, type PDFDocumentProxy } from './utils/pdfLoader';
 import './App.css';
@@ -18,6 +21,12 @@ const INITIAL_MESSAGES: ChatMessage[] = [
     timestamp: 0,
   },
 ];
+
+function formatDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export function App() {
   const [vrmUrl, setVrmUrl] = useState<string>(DEFAULT_VRM_URL);
@@ -52,6 +61,10 @@ export function App() {
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfPageCount, setPdfPageCount] = useState(0);
   const [pdfZoom, setPdfZoom] = useState(1);
+  const [isDrawPanelOpen, setIsDrawPanelOpen] = useState(false);
+  const [isDrawPanelMinimized, setIsDrawPanelMinimized] = useState(false);
+  const [isStageMinimized, setIsStageMinimized] = useState(false);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   const {
     isSpeaking,
@@ -68,6 +81,15 @@ export function App() {
     toggleDevice,
     setVoiceMix,
   } = useSpeech();
+
+  const {
+    isRecording,
+    elapsedSeconds,
+    recordingError,
+    clearRecordingError,
+    startRecording,
+    stopRecording,
+  } = useScreenRecorder();
 
   useEffect(() => {
     return () => {
@@ -279,57 +301,95 @@ export function App() {
     <div
       className={`app-shell ${isDragging ? 'dragging' : ''}`}
       onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setIsDragging(true);
       }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+        setIsDragging(false);
+      }}
       onDrop={handleDrop}
     >
-      <div className="stage-area">
-        <div className="top-bar">
-          <div className="vrm-status">
-            <strong>Model:</strong>{' '}
-            {avatarStatus === 'loaded'
-              ? vrmName
-              : avatarStatus === 'loading'
-                ? `Loading ${vrmName}...`
-                : 'Fallback 3D Avatar (drop a .vrm file or place public/character.vrm)'}
-          </div>
-          <button
-            type="button"
-            className="btn-load-vrm"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Load .vrm file
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".vrm"
-            onChange={handleFileChange}
-            hidden
-          />
-        </div>
+      <div className="boards-workspace">
+        <div className={`stage-area ${isDrawPanelOpen && isStageMinimized ? 'minimized' : ''}`}>
+          {isDrawPanelOpen && isStageMinimized && (
+            <div className="panel-minimized-rail">
+              <button
+                type="button"
+                className="panel-restore-btn"
+                onClick={() => setIsStageMinimized(false)}
+                title="Restore classroom whiteboard"
+              >
+                Whiteboard ▸
+              </button>
+            </div>
+          )}
 
-        <SceneCanvas
-          vrmUrl={vrmUrl}
-          isTalking={isSpeaking}
-          isThinking={isLoading}
-          mood={mood}
-          speechPulseRef={speechPulseRef}
-          onLoadStatusChange={handleStatusChange}
-          slideIndex={slideIndex}
-          onSlideCountChange={handleSlideCountChange}
-          cameraMode={cameraMode}
-          whiteboardMode={whiteboardMode}
-          videoElement={videoElement}
-          pdfDocument={pdfDocument}
-          pdfPage={pdfPage}
-          pdfZoom={pdfZoom}
-          drawColor={drawColor}
-          drawSize={drawSize}
-          clearDrawSignal={clearDrawSignal}
-        />
+          <div
+            className="stage-content"
+            hidden={isDrawPanelOpen && isStageMinimized}
+          >
+            <div className="top-bar">
+              <div className="vrm-status">
+                <strong>Model:</strong>{' '}
+                {avatarStatus === 'loaded'
+                  ? vrmName
+                  : avatarStatus === 'loading'
+                    ? `Loading ${vrmName}...`
+                    : 'Fallback 3D Avatar (drop a .vrm file or place public/character.vrm)'}
+              </div>
+              <div className="top-bar-actions">
+                <button
+                  type="button"
+                  className="btn-load-vrm"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Load .vrm file
+                </button>
+                {isDrawPanelOpen && (
+                  <button
+                    type="button"
+                    className="btn-minimize-board"
+                    onClick={() => {
+                      setIsStageMinimized(true);
+                      setIsDrawPanelMinimized(false);
+                    }}
+                    title="Minimise classroom whiteboard"
+                    aria-label="Minimise classroom whiteboard"
+                  >
+                    −
+                  </button>
+                )}
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".vrm"
+                onChange={handleFileChange}
+                hidden
+              />
+            </div>
+
+            <SceneCanvas
+              vrmUrl={vrmUrl}
+              isTalking={isSpeaking}
+              isThinking={isLoading}
+              mood={mood}
+              speechPulseRef={speechPulseRef}
+              onLoadStatusChange={handleStatusChange}
+              slideIndex={slideIndex}
+              onSlideCountChange={handleSlideCountChange}
+              cameraMode={cameraMode}
+              whiteboardMode={whiteboardMode}
+              videoElement={videoElement}
+              pdfDocument={pdfDocument}
+              pdfPage={pdfPage}
+              pdfZoom={pdfZoom}
+              drawColor={drawColor}
+              drawSize={drawSize}
+              clearDrawSignal={clearDrawSignal}
+            />
 
         <input
           ref={videoInputRef}
@@ -587,12 +647,99 @@ export function App() {
           >
             {cameraMode === 'board' ? 'Classroom View' : 'Focus Board'}
           </button>
+          <button
+            type="button"
+            className={`board-ctrl-btn ${isDrawPanelOpen ? 'active' : ''}`}
+            onClick={() => {
+              if (isDrawPanelOpen) {
+                setIsDrawPanelOpen(false);
+                setIsDrawPanelMinimized(false);
+                setIsStageMinimized(false);
+              } else {
+                setIsDrawPanelOpen(true);
+                setIsDrawPanelMinimized(false);
+                setIsStageMinimized(false);
+              }
+            }}
+            title="Show draw board side by side with the whiteboard"
+          >
+            Draw Panel
+          </button>
+          <button
+            type="button"
+            className={`board-ctrl-btn ${isCameraOpen ? 'active' : ''}`}
+            onClick={() => setIsCameraOpen((prev) => !prev)}
+            title="Toggle camera window in the bottom corner"
+          >
+            Camera
+          </button>
+          <button
+            type="button"
+            className={`board-ctrl-btn ${isRecording ? 'recording' : ''}`}
+            onClick={() => {
+              if (isRecording) {
+                stopRecording();
+              } else {
+                void startRecording();
+              }
+            }}
+            title={
+              isRecording
+                ? 'Stop recording and save file'
+                : 'Record screen, audio, and camera to a file'
+            }
+          >
+            {isRecording ? (
+              <span className="record-btn-content">
+                <span className="record-dot" aria-hidden="true" />
+                Stop {formatDuration(elapsedSeconds)}
+              </span>
+            ) : (
+              'Record'
+            )}
+          </button>
         </div>
+
+        {recordingError && (
+          <div className="record-error-banner" role="alert">
+            <span>{recordingError}</span>
+            <button
+              type="button"
+              className="record-error-close"
+              onClick={clearRecordingError}
+              aria-label="Dismiss recording error"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {isDragging && (
           <div className="drop-overlay">
             Drop a .vrm avatar, .mp4 video, or .pdf file to load it
           </div>
+        )}
+          </div>
+        </div>
+
+        {isDrawPanelOpen && (
+          <DrawPanel
+            isMinimized={isDrawPanelMinimized}
+            onMinimize={() => {
+              setIsDrawPanelMinimized(true);
+              setIsStageMinimized(false);
+            }}
+            onRestore={() => setIsDrawPanelMinimized(false)}
+            onClose={() => {
+              setIsDrawPanelOpen(false);
+              setIsDrawPanelMinimized(false);
+              setIsStageMinimized(false);
+            }}
+          />
+        )}
+
+        {isCameraOpen && (
+          <CameraPipWindow onClose={() => setIsCameraOpen(false)} />
         )}
       </div>
 
